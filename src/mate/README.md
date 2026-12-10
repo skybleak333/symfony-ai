@@ -20,10 +20,12 @@ Point your coding agent at the CLI (see the generated `mate/AGENT_INSTRUCTIONS.m
 vendor/bin/mate tools:list                          # list available tools
 vendor/bin/mate tools:inspect symfony-profiler-list # show a tool's parameters/schema
 vendor/bin/mate tools:call symfony-profiler-list --limit=1
+vendor/bin/mate resources:list                      # list resources and resource templates
+vendor/bin/mate resources:inspect symfony-profile-data # show a resource's URI parameters
 vendor/bin/mate resources:read symfony-profiler://profile/<token>
 ```
 
-Add `--format=json` to the `tools:*`, `resources:read`, `debug:*`, `skills:install`,
+Add `--format=json` to the `tools:*`, `resources:*`, `debug:*`, `skills:install`,
 `skills:list` and `skills:validate` commands for machine-readable output.
 
 The package ships with the `symfony/ai-mate-composer-plugin`, which automatically
@@ -52,6 +54,7 @@ https://github.com/symfony/ai to create issues or submit pull requests.
 ## Resources
 
 - [Documentation](https://symfony.com/doc/current/ai/components/mate.html)
+- [awesome-mate](https://github.com/MatesOfMate/awesome-mate): community extensions, tools and articles
 - [Report issues](https://github.com/symfony/ai/issues) and
   [send Pull Requests](https://github.com/symfony/ai/pulls)
   in the [main Symfony AI repository](https://github.com/symfony/ai)

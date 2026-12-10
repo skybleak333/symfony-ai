@@ -4,6 +4,10 @@ UPGRADE FROM 0.15 to 1.0
 Agent
 -----
 
+ * The default serializer of `Toolbox\ToolResultConverter` includes `BackedEnumNormalizer`, so a backed enum in a tool
+   result is serialized as its value (`"open"`) instead of an object with name and value (`{"name":"Open","value":"open"}`).
+   To keep the previous output, pass a serializer without `BackedEnumNormalizer` to the constructor.
+
  * `Bridge\SimilaritySearch\SimilaritySearch::getUsedDocuments()` is removed. The retrieved documents are added as
    `Bridge\SimilaritySearch\DocumentSource` sources of the tool instead, enable `includeSources` on the agent to read
    them from the result metadata:
@@ -63,6 +67,24 @@ Agent
    +new Agent($platform, 'gpt-5', toolbox: $toolbox, includeSources: true);
    ```
 
+ * `Agent::getModel()`, `Input::getModel()` and `Output::getModel()` return `string|Model` instead of `string`, since
+   an agent and the `model` option accept a `Symfony\AI\Platform\Model` instance. The payload of the
+   `Progress::STAGE_MODEL_REQUEST` update changes the same way. Code that needs the name must handle both:
+
+   ```diff
+   -$name = $input->getModel();
+   +$model = $input->getModel();
+   +$name = $model instanceof Model ? $model->getName() : $model;
+   ```
+
+ * The `$prefix` argument of `Bridge\Mcp\McpToolbox` is nullable and defaults to `null`. `null` prefixes the remote
+   tool names with `<server>_` as before, an empty string now leaves them unchanged instead of selecting the default:
+
+   ```diff
+   -$toolbox = new McpToolbox($toolset, '');
+   +$toolbox = new McpToolbox($toolset);
+   ```
+
 AI Bundle
 ---------
 
@@ -77,6 +99,17 @@ AI Bundle
    -                client: 'Probots\Pinecone\Client'
    +                api_key: '%env(PINECONE_API_KEY)%'
                     index_name: 'my-index'
+   ```
+
+ * The `top_k` option of the `pinecone` and `s3vectors` stores is renamed to `limit`:
+
+   ```diff
+    ai:
+        store:
+            pinecone:
+                my_store:
+   -                top_k: 3
+   +                limit: 3
    ```
 
  * The `setup_options` key of the `mariadb`, `mongodb`, `pinecone`, `postgres`, `redis`, `s3vectors` and
@@ -269,6 +302,15 @@ AI Bundle
    +            default: ~
    ```
 
+ * Every platform accepts several named instances. The flat configuration stays valid and is read as the instance
+   `default`, but the container changes for code that reads it:
+
+   * `ai.platform.<type>` is an alias of `ai.platform.<type>.default`. `$container->getDefinition('ai.platform.openai')`
+     throws, use `findDefinition()` or the id `ai.platform.openai.default`. Compiler passes that read the definition by
+     the old id have to do the same. `platform: 'ai.platform.openai'` in an agent keeps working.
+   * The service of the `default` instance carries two `ai.platform` tags, `openai.default` first and `openai` second.
+     Code that reads `$tags[0]['name']` sees `openai.default`.
+
 Chat
 ----
 
@@ -346,8 +388,31 @@ Chat
    ], [new JsonEncoder()]));
    ```
 
+MCP Bundle
+----------
+
+ * The bundle and `symfony/ai-mcp-tool` require `mcp/sdk` 0.10. It contains BC breaks that reach code written against
+   the SDK directly, see its [changelog](https://github.com/modelcontextprotocol/php-sdk/blob/v0.10.0/CHANGELOG.md).
+
+ * A handshake-era session only serves the user that opened it, identified by `getUserIdentifier()` of the authenticated
+   user or by the `mcp.principal` request attribute. The server answers other users, and sessions opened before the
+   upgrade, with HTTP `404`, and clients have to open a new session. The authenticated user takes precedence over the
+   principal of an SDK access token.
+
+ * `cache.mcp.sessions` and `cache.mcp.notifications` are PSR-6 cache pools instead of PSR-16 services. Code that
+   injects them as `Psr\SimpleCache\CacheInterface` has to use `Psr\Cache\CacheItemPoolInterface`. Sessions and
+   notifications stored before the upgrade are lost once, because the pools use their own namespace. The bundle no
+   longer requires `psr/simple-cache`.
+
 Platform
 --------
+
+ * The Anthropic result converter throws `Exception\ContentFilterException` when a response stops with the `refusal`
+   stop reason before any text, buffered or streamed. Before, a buffered response threw a generic
+   `Exception\RuntimeException` ("Response does not contain any content.") or returned its thinking alone, and a
+   streamed one ended without content. A refusal that only carries a `tool_use` block throws as well, where the
+   tool call was returned before. A refusal after the text started still returns the partial text with the
+   `CONTENT_FILTER` finish reason.
 
  * `MessageBag` is immutable. `add()`, `prepend()` and `removeSystemMessage()` have been removed, use the methods
    returning a copy instead, and `replace()` returns a copy as well:
@@ -404,6 +469,19 @@ Platform
 Store
 -----
 
+ * Postgres text and hybrid queries now require a generated `search_tsv` column. Run `Store::setup()` once for
+   each existing table during the upgrade, before serving queries with the new version:
+
+   ```diff
+   +$store->setup();
+    $store->query($query);
+   ```
+
+   Adding the stored column backfills existing rows and takes a table lock; schedule this outside normal query
+   traffic for large stores. The `search_tsv` name is reserved and cannot be used for `vectorFieldName`.
+   Changing the configured language requires rebuilding the generated column; `setup()` leaves existing columns unchanged.
+   An expression index on `to_tsvector(...)` created by hand is not used anymore, because the queries read the column.
+
  * The Pinecone store no longer uses `probots-io/pinecone-php`, which pulls in the vulnerable `saloonphp/saloon` 3.x.
    `Bridge\Pinecone\Store` takes an `HttpClientInterface` and the API key instead of a `Probots\Pinecone\Client`.
    The index host is looked up through the Pinecone control plane. Use the `indexHost` and `controlPlaneUrl` arguments
@@ -426,6 +504,28 @@ Store
 
    -final class ArticleDocument implements EmbeddableDocumentInterface
    +final class ArticleDocument implements DocumentInterface
+   ```
+
+ * All stores read the `limit` option for the number of documents returned by `query()`. The options the stores
+   read before are removed: `maxItems` (`InMemory\Store`, Cache, Sqlite), `max_items` (Supabase), `k`
+   (Elasticsearch, ManticoreSearch, Typesense, Vektor), `size` (OpenSearch) and `topK` (Pinecone, S3Vectors).
+   On OpenSearch, `k` stays as the number of neighbors searched per shard and defaults to `limit`. The `topK` argument
+   of the Pinecone and S3Vectors stores and the `maxItems` argument of `Distance\DistanceCalculator::calculate()` are
+   renamed to `limit` as well.
+   `EventListener\RerankerListener` reads `limit` instead of `topK` as well, and the `topK` arguments of its constructor
+   and of `Reranker\RerankerInterface::rerank()` are renamed to `limit`. To rerank more documents than the `limit`, pass
+   its `overFetchFactor` argument and register it on `PreQueryEvent` too:
+
+   ```diff
+   -$store->query($query, ['maxItems' => 10]);
+   +$store->query($query, ['limit' => 10]);
+
+   -$dispatcher->addListener(PostQueryEvent::class, new RerankerListener($reranker));
+   -$retriever->retrieve($query, ['maxItems' => 20, 'topK' => 5]);
+   +$rerankerListener = new RerankerListener($reranker, overFetchFactor: 4);
+   +$dispatcher->addListener(PreQueryEvent::class, $rerankerListener);
+   +$dispatcher->addListener(PostQueryEvent::class, $rerankerListener);
+   +$retriever->retrieve($query, ['limit' => 5]);
    ```
 
  * `Command\SetupStoreCommand` no longer accepts the setup options of the stores as second constructor

@@ -124,8 +124,16 @@ PHP ``ext-pdo``
 The table and index are created by ``setup()``::
 
     use Symfony\AI\Store\Bridge\Postgres\Metric;
+    use Symfony\AI\Store\Bridge\Postgres\Store;
     use Symfony\AI\Store\Bridge\Postgres\StoreFactory;
 
+    // the connection is opened on the first query
+    $store = new Store('pgsql:host=localhost;dbname=mydb', 'documents', metric: Metric::Cosine, connectionOptions: [
+        'db_username' => $user,
+        'db_password' => $password,
+    ]);
+
+    // or from a PDO instance
     $pdo = new \PDO('pgsql:host=localhost;dbname=mydb', $user, $password);
     $store = StoreFactory::createStoreFromPdo($pdo, 'documents', vectorFieldName: 'embedding', metric: Metric::Cosine);
 
@@ -161,7 +169,62 @@ accepts ``vector`` (default) and ``halfvec``, which can index up to 2,000 and 4,
 
 This store also supports hybrid vector and full-text search via
 :class:`Symfony\\AI\\Store\\Query\\HybridQuery`, which uses the configured ``lang`` for the
-text search configuration.
+text search configuration. ``HybridQuery`` accepts the same parameterized ``where`` /
+``params`` metadata filters as ``VectorQuery``, applied before ``ORDER BY`` / ``LIMIT``.
+
+Full-Text Search
+................
+
+``setup()`` creates a stored generated column named ``search_tsv`` and a GIN index
+on it, alongside the vector index. PostgreSQL computes this column from the
+document's text using the store's configured ``lang``:
+
+.. code-block:: sql
+
+    to_tsvector('<lang>', COALESCE(metadata->>'_text', ''))
+
+``TextQuery`` and ``HybridQuery`` reuse the stored value instead of parsing each
+document's text on every search. The GIN index speeds up keyword matching in
+``TextQuery`` and keyword-only hybrid queries (``semanticRatio = 0.0``). Mixed
+hybrid queries still score all candidates, including those without matching
+keywords; they benefit from the stored value without changing how results are ranked.
+
+PostgreSQL updates ``search_tsv`` automatically when the document changes. Writes
+still provide only the ID, metadata and embedding. The name ``search_tsv`` is
+reserved and cannot be used as the vector field name.
+
+Upgrading an Existing Table
+...........................
+
+Run ``setup()`` or apply an equivalent schema update before running text or hybrid
+queries on an existing table. These queries read ``search_tsv`` and fail if the
+column is missing. For existing tables, ``setup()`` adds it with:
+
+.. code-block:: sql
+
+    ALTER TABLE "<table>"
+    ADD COLUMN IF NOT EXISTS "search_tsv" tsvector
+    GENERATED ALWAYS AS (to_tsvector('<lang>', COALESCE(metadata->>'_text', ''))) STORED;
+
+.. warning::
+
+    Adding the stored column computes its value for every existing row and takes
+    an ``ACCESS EXCLUSIVE`` lock, which blocks other access to the table. Plan this
+    update for a suitable maintenance window. ``setup()`` does not replace live
+    tables in the background.
+
+If ``search_tsv`` already exists, ``setup()`` leaves it unchanged, including its
+language. To change the language later, explicitly rebuild the column and its
+GIN index; changing ``lang`` and calling ``setup()`` is not enough.
+
+The index is named ``<table>_search_tsv_gin``. If that would exceed PostgreSQL's
+63-byte identifier limit, the table name is replaced with a shortened SHA-256
+hash of its full name.
+
+The queries read ``search_tsv``, so an expression index on ``to_tsvector(...)``
+created by hand is not used anymore. ``setup()`` does not remove it. Once the new
+index is in place, you can remove it separately to avoid maintaining both indexes
+on every write.
 
 MariaDB
 ~~~~~~~
@@ -179,6 +242,13 @@ Vector storage using MariaDB's native ``VECTOR`` column type.
     use Symfony\AI\Store\Bridge\MariaDb\Metric;
     use Symfony\AI\Store\Bridge\MariaDb\Store;
 
+    // the connection is opened on the first query
+    $store = new Store('mysql:host=localhost;dbname=mydb', 'documents', 'embedding_idx', 'embedding', Metric::Cosine, connectionOptions: [
+        'db_username' => $user,
+        'db_password' => $password,
+    ]);
+
+    // or from a PDO instance
     $store = Store::fromPdo($pdo, 'documents', indexName: 'embedding_idx', vectorFieldName: 'embedding', metric: Metric::Cosine);
 
     // or from a Doctrine DBAL connection
@@ -219,7 +289,7 @@ search through the `sqlite-vec`_ extension.
 
     $store = StoreFactory::create('sqlite:/path/to/store.db', 'documents');
 
-    // or with the sqlite-vec extension for native vector search
+    // or with the sqlite-vec extension for native vector search, if it is built into SQLite
     $store = StoreFactory::createVecStore('sqlite:/path/to/store.db', 'documents');
 
 .. code-block:: yaml
@@ -664,10 +734,10 @@ Vector storage using `Pinecone`_.
     use Symfony\AI\Store\Bridge\Pinecone\Store;
     use Symfony\Component\HttpClient\HttpClient;
 
-    $store = new Store(HttpClient::create(), 'your-api-key', 'my-index', namespace: 'default', topK: 3);
+    $store = new Store(HttpClient::create(), 'your-api-key', 'my-index', namespace: 'default', limit: 3);
 
 The store looks up the host of the index through the Pinecone control plane. To skip the lookup,
-or to use Pinecone Local, pass the ``indexHost`` and ``controlPlaneUrl`` arguments.
+pass the ``indexHost`` argument.
 
 .. code-block:: yaml
 
@@ -680,7 +750,7 @@ or to use Pinecone Local, pass the ``indexHost`` and ``controlPlaneUrl`` argumen
                     http_client: 'http_client'  # default: http_client
                     index_name: 'my-index'
                     namespace: 'default'
-                    top_k: 3
+                    limit: 3
                     dimensions: 1536              # default: 1536
                     metric: cosine              # cosine, euclidean or dotproduct
                     cloud: aws
@@ -823,6 +893,12 @@ The index is created by ``setup()``::
                     dimensions: 1536
                     metric: 'cosine'
 
+.. note::
+
+    The store returns the values and all metadata of the matches, so Vectorize
+    accepts a ``limit`` of 50 at most. A larger ``limit`` throws an exception.
+    Without ``limit``, Vectorize returns 5 matches.
+
 S3 Vectors
 ~~~~~~~~~~
 
@@ -837,7 +913,7 @@ Vector storage using `S3 Vectors`_.
     use AsyncAws\S3Vectors\S3VectorsClient;
     use Symfony\AI\Store\Bridge\S3Vectors\Store;
 
-    $store = new Store(new S3VectorsClient(), 'my-bucket', 'my-index', topK: 3);
+    $store = new Store(new S3VectorsClient(), 'my-bucket', 'my-index', limit: 3);
 
 .. code-block:: yaml
 
@@ -848,7 +924,7 @@ Vector storage using `S3 Vectors`_.
                 my_store:
                     vector_bucket_name: 'my-bucket'
                     index_name: 'my-index'
-                    top_k: 3
+                    limit: 3
                     configuration:
                         region: 'us-east-1'
                     dimensions: 1536              # default: 1536

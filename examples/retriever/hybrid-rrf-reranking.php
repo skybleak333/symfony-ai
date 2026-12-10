@@ -16,6 +16,7 @@ use Symfony\AI\Store\Document\Metadata;
 use Symfony\AI\Store\Document\TextDocument;
 use Symfony\AI\Store\Document\Vectorizer;
 use Symfony\AI\Store\Event\PostQueryEvent;
+use Symfony\AI\Store\Event\PreQueryEvent;
 use Symfony\AI\Store\EventListener\RerankerListener;
 use Symfony\AI\Store\Indexer\DocumentIndexer;
 use Symfony\AI\Store\Indexer\DocumentProcessor;
@@ -42,7 +43,7 @@ foreach (Movies::all() as $movie) {
     );
 }
 
-$platform = Factory::createPlatform(env('HUGGINGFACE_KEY'), httpClient: http_client());
+$platform = Factory::createPlatform(env('HUGGINGFACE_API_KEY'), httpClient: http_client());
 $vectorizer = new Vectorizer($platform, 'BAAI/bge-small-en-v1.5', logger(), includeText: true);
 $indexer = new DocumentIndexer(new DocumentProcessor($vectorizer, $store, logger: logger()));
 $indexer->index($documents);
@@ -72,7 +73,9 @@ echo "--- Hybrid RRF + HuggingFace Reranking Results ---\n";
 $reranker = new Reranker($platform, 'cross-encoder/ms-marco-MiniLM-L6-v2', logger());
 
 $dispatcher = new EventDispatcher();
-$dispatcher->addListener(PostQueryEvent::class, new RerankerListener($reranker, topK: 5));
+$rerankerListener = new RerankerListener($reranker, limit: 5, overFetchFactor: 4);
+$dispatcher->addListener(PreQueryEvent::class, $rerankerListener);
+$dispatcher->addListener(PostQueryEvent::class, $rerankerListener);
 
 $hybridWithReranker = new Retriever($combinedStore, $vectorizer, $dispatcher, logger: logger());
 

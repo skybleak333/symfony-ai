@@ -13,6 +13,7 @@ namespace Symfony\Component\DependencyInjection\Loader\Configurator;
 
 use Symfony\AI\Agent\Command\DropMessageStoreCommand;
 use Symfony\AI\Agent\Command\SetupMessageStoreCommand;
+use Symfony\AI\Agent\InputProcessor\ModelOverrideInputProcessor;
 use Symfony\AI\Agent\Toolbox\Event\ToolCallArgumentsResolved;
 use Symfony\AI\Agent\Toolbox\EventListener\ValidateToolCallArgumentsListener;
 use Symfony\AI\Agent\Toolbox\MapToolArgumentsDescriber;
@@ -209,15 +210,15 @@ return static function (ContainerConfigurator $container): void {
             ->tag('ai.platform.json_schema.describer')
         ->set('ai.platform.json_schema.describer.property_info', PropertyInfoDescriber::class)
             ->args([
-                service('property_info')->ignoreOnInvalid(),
-                service('property_info')->ignoreOnInvalid(),
-                service('property_info.reflection_extractor')->ignoreOnInvalid(),
-                service('property_info')->ignoreOnInvalid(),
+                service('property_info')->nullOnInvalid(),
+                service('property_info')->nullOnInvalid(),
+                service('property_info.reflection_extractor')->nullOnInvalid(),
+                service('property_info')->nullOnInvalid(),
             ])
             ->tag('ai.platform.json_schema.describer')
         ->set('ai.platform.json_schema.describer.serializer', SerializerDescriber::class)
             ->args([
-                service('serializer.mapping.class_metadata_factory')->ignoreOnInvalid(),
+                service('serializer.mapping.class_metadata_factory')->nullOnInvalid(),
             ])
             ->tag('ai.platform.json_schema.describer')
         ->set('ai.platform.json_schema.describer.validator', ValidatorConstraintsDescriber::class)
@@ -284,12 +285,12 @@ return static function (ContainerConfigurator $container): void {
             ])
         ->set('ai.tool.validate_tool_call_arguments_listener', ValidateToolCallArgumentsListener::class)
             ->args([
-                service('validator'),
+                service('validator')->nullOnInvalid(),
             ])
             ->tag('kernel.event_listener', ['event' => ToolCallArgumentsResolved::class])
         ->set('ai.security.is_granted_attribute_listener', IsGrantedToolAttributeListener::class)
             ->args([
-                service('security.authorization_checker'),
+                service('security.authorization_checker')->nullOnInvalid(),
                 service('expression_language')->nullOnInvalid(),
             ])
             ->tag('kernel.event_listener', ['event' => ToolCallArgumentsResolved::class])
@@ -297,12 +298,12 @@ return static function (ContainerConfigurator $container): void {
         // profiler
         ->set('ai.data_collector', DataCollector::class)
             ->args([
-                tagged_iterator('ai.traceable_platform'),
-                tagged_iterator('ai.traceable_toolbox'),
+                tagged_iterator('ai.traceable_platform', 'name'),
+                tagged_iterator('ai.traceable_toolbox', 'name'),
                 tagged_iterator('ai.profiler_toolbox'),
-                tagged_iterator('ai.traceable_message_store'),
-                tagged_iterator('ai.traceable_agent'),
-                tagged_iterator('ai.traceable_store'),
+                tagged_iterator('ai.traceable_message_store', 'name'),
+                tagged_iterator('ai.traceable_agent', 'name'),
+                tagged_iterator('ai.traceable_store', 'name'),
             ])
             ->tag('data_collector', ['id' => 'ai'])
 
@@ -314,6 +315,8 @@ return static function (ContainerConfigurator $container): void {
             ->tag('serializer.normalizer')
         ->set('ai.agent.source_collection_normalizer', SourceCollectionNormalizer::class)
             ->tag('serializer.normalizer')
+        ->set('ai.agent.model_override_input_processor', ModelOverrideInputProcessor::class)
+            ->tag('ai.agent.input_processor')
 
         // commands
         ->set('ai.command.chat', AgentCallCommand::class)

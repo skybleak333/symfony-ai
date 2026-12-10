@@ -188,6 +188,41 @@ Advanced Example with Multiple Agents
                     - 'Symfony\AI\Store\Document\Transformer\TextSplitTransformer'
                 filters: []
 
+Multiple Instances of a Platform
+--------------------------------
+
+Every platform can be configured several times, for example to use different API keys or HTTP
+clients for the same provider. Each instance is named, and a configuration without instance name
+is the ``default`` instance:
+
+.. code-block:: yaml
+
+    # config/packages/ai.yaml
+    ai:
+        platform:
+            gemini:
+                default:
+                    api_key: '%env(GEMINI_API_KEY)%'
+                    http_client: 'app.http_client.gemini'
+                secondary:
+                    api_key: '%env(GEMINI_SECONDARY_API_KEY)%'
+                    http_client: 'app.http_client.gemini_secondary'
+        agent:
+            main:
+                platform: 'ai.platform.gemini'
+                model: 'gemini-2.5-flash'
+            fallback:
+                platform: 'ai.platform.gemini.secondary'
+                model: 'gemini-2.5-flash'
+
+Each instance is registered as ``ai.platform.<type>.<name>`` and can be autowired with
+``PlatformInterface $geminiSecondary``. The ``default`` instance is also available as
+``ai.platform.gemini`` and ``PlatformInterface $gemini``.
+
+The flat form is recognized by its option keys, or by a scalar value, so a typo like ``host_url`` is reported
+as an unrecognized option. For that reason an instance must not be named like an option of the platform, for
+example ``http_client`` or ``api_key``.
+
 Generic Platform
 ----------------
 
@@ -1036,6 +1071,24 @@ the :class:`Symfony\\AI\\Agent\\Attribute\\AsOutputProcessor` attributes::
         }
     }
 
+Overriding the Model of a Call
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+An agent uses its configured model by default. Pass the ``model`` option to use another model for a
+single call::
+
+    $result = $agent->call($messages, ['model' => 'gpt-4o']);
+
+The model must be available on the platform of the agent. The option also accepts an instance of a bridge
+model class (e.g. :class:`Symfony\\AI\\Platform\\Bridge\\OpenAi\\Gpt`). For any other value, the call throws an
+:class:`Symfony\\AI\\Agent\\Exception\\InvalidArgumentException`.
+
+The agent removes the ``model`` option before it calls the platform, so output processors don't find it in
+the options of the :class:`Symfony\\AI\\Agent\\Output`.
+
+A multi-agent passes its options on to the orchestrator and to the agent that answers. With the ``model``
+option, all of them use that model, so it must be available on the platform of each of these agents.
+
 Register Tools
 ~~~~~~~~~~~~~~
 
@@ -1143,7 +1196,7 @@ agent without any tools.
 
 To restrict the access to a tool, you can use the :class:`Symfony\\AI\\AiBundle\\Security\\Attribute\\IsGrantedTool` attribute, which
 works similar to :class:`Symfony\\Component\\Security\\Http\\Attribute\\IsGranted` attribute in `symfony/security-http`. For this to work,
-make sure you have `symfony/security-core` installed in your project.
+make sure you have the SecurityBundle (``symfony/security-bundle``) installed in your project.
 
 ::
 
@@ -1167,9 +1220,9 @@ Reusing MCP Schema Constraints
 ------------------------------
 
 When ``mcp/sdk`` is installed, agent tools also use parameter constraints declared with
-``Mcp\Capability\Attribute\Schema``::
+``Mcp\Server\Capability\Attribute\Schema``::
 
-    use Mcp\Capability\Attribute\Schema;
+    use Mcp\Server\Capability\Attribute\Schema;
     use Symfony\AI\Agent\Toolbox\Attribute\AsTool;
 
     #[AsTool('search', 'Search articles')]
@@ -1267,6 +1320,9 @@ bundles share one connection:
             my_agent:
                 tools:
                     - { mcp_server: 'research.filesystem' } # tools reach the model as "filesystem_<name>", change it with "prefix"
+
+The prefix keeps the tools of several servers apart. Set ``prefix: ''`` to expose the names as the server
+advertises them, e.g. when the agent gets the tools of a single server and a prompt or an evaluation names them.
 
 The list stays explicit: an agent listing only ``mcp_server`` entries gets only the tools of those
 servers. To offer local tools next to them, list those tools as well. A server that cannot be reached
@@ -1494,6 +1550,11 @@ Agent calls, platform invocations and tool executions also show up in the perfor
 the profiler, in the ``ai`` category. A platform invocation spans until its result is converted, or
 until its stream is fully consumed, so it includes the time waiting for the model's response. An
 agent call spans the consumption of its execution, since the agent only runs while it is consumed.
+
+Next to the platform calls, the registered tools and the tool calls, the panel lists the calls
+collected for agents, message stores and stores, as well as every configured component
+with the service id it was registered under. Components without a configured instance are
+omitted from both the toolbar and the panel.
 
 Testing agents
 ~~~~~~~~~~~~~~

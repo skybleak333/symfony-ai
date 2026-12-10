@@ -34,8 +34,23 @@ use Symfony\AI\Store\StoreInterface;
  */
 final class Store implements ManagedStoreInterface, StoreInterface
 {
+    private const IDENTIFIER_BYTE_LIMIT = 63;
+    private const SEARCH_TSV_COLUMN = 'search_tsv';
+    private const TEXT_GIN_INDEX_SUFFIX = '_search_tsv_gin';
+
+    private ?\PDO $connection = null;
+    private string $dsn;
+
+    /**
+     * @param \PDO|string $connection A PDO instance, or a DSN to connect with on the first query
+     * @param array{
+     *     db_username?: string,
+     *     db_password?: string,
+     *     db_connection_options?: array<int, mixed>,
+     * } $connectionOptions Used only when $connection is a DSN
+     */
     public function __construct(
-        private readonly \PDO $connection,
+        #[\SensitiveParameter] \PDO|string $connection,
         private readonly string $tableName,
         private readonly string $vectorFieldName = 'embedding',
         private readonly Metric $metric = Metric::L2,
@@ -45,7 +60,21 @@ final class Store implements ManagedStoreInterface, StoreInterface
         // Unlike ivfflat, hnsw needs no data to build a good index, and supports every distance
         private readonly string $indexMethod = 'hnsw',
         private readonly ?string $indexOpclass = null,
+        #[\SensitiveParameter] private readonly array $connectionOptions = [],
     ) {
+        if (self::SEARCH_TSV_COLUMN === $this->vectorFieldName) {
+            throw new InvalidArgumentException(\sprintf('The vector field name cannot be "%s" because that column stores the generated full-text representation.', self::SEARCH_TSV_COLUMN));
+        }
+
+        if ($connection instanceof \PDO) {
+            if ([] !== $connectionOptions) {
+                throw new InvalidArgumentException('The connection options can only be used with a DSN, not with a PDO instance.');
+            }
+
+            $this->connection = $connection;
+        } else {
+            $this->dsn = $connection;
+        }
     }
 
     public function setup(array $options = []): void
@@ -61,22 +90,35 @@ final class Store implements ManagedStoreInterface, StoreInterface
 
         $indexOpclass = $this->indexOpclass ?? $this->getIndexOpclass($this->vectorType, $this->indexMethod);
 
-        $this->connection->exec('CREATE EXTENSION IF NOT EXISTS vector');
+        $this->getConnection()->exec('CREATE EXTENSION IF NOT EXISTS vector');
 
-        $this->connection->exec(
+        $this->getConnection()->exec(
             \sprintf(
                 'CREATE TABLE IF NOT EXISTS "%s" (
                     id UUID PRIMARY KEY,
                     metadata JSONB,
-                    "%s" %s(%d) NOT NULL
+                    "%s" %s(%d) NOT NULL,
+                    "%s" tsvector GENERATED ALWAYS AS (%s) STORED
                 )',
                 $this->tableName,
                 $this->vectorFieldName,
                 $this->vectorType,
                 $this->dimensions,
+                self::SEARCH_TSV_COLUMN,
+                $this->getTsvectorGenerationExpression(),
             ),
         );
-        $this->connection->exec(
+        // Existing tables created before this change need the generated column added.
+        // IF NOT EXISTS keeps an existing column of the same name unchanged, including its language.
+        $this->getConnection()->exec(
+            \sprintf(
+                'ALTER TABLE "%s" ADD COLUMN IF NOT EXISTS "%s" tsvector GENERATED ALWAYS AS (%s) STORED',
+                $this->tableName,
+                self::SEARCH_TSV_COLUMN,
+                $this->getTsvectorGenerationExpression(),
+            ),
+        );
+        $this->getConnection()->exec(
             \sprintf(
                 'CREATE INDEX IF NOT EXISTS "%s_%s_idx" ON "%s" USING %s ("%s" %s)',
                 $this->tableName,
@@ -87,16 +129,24 @@ final class Store implements ManagedStoreInterface, StoreInterface
                 $indexOpclass,
             ),
         );
+        $this->getConnection()->exec(
+            \sprintf(
+                'CREATE INDEX IF NOT EXISTS "%s" ON "%s" USING GIN (%s)',
+                $this->getTextGinIndexName(),
+                $this->tableName,
+                $this->getTsvectorColumnReference(),
+            ),
+        );
     }
 
     public function drop(array $options = []): void
     {
-        $this->connection->exec(\sprintf('DROP TABLE IF EXISTS "%s"', $this->tableName));
+        $this->getConnection()->exec(\sprintf('DROP TABLE IF EXISTS "%s"', $this->tableName));
     }
 
     public function count(): int
     {
-        $statement = $this->connection->prepare(\sprintf('SELECT COUNT(*) FROM "%s"', $this->tableName));
+        $statement = $this->getConnection()->prepare(\sprintf('SELECT COUNT(*) FROM "%s"', $this->tableName));
         $statement->execute();
 
         return max(0, (int) $statement->fetchColumn());
@@ -108,7 +158,7 @@ final class Store implements ManagedStoreInterface, StoreInterface
             $documents = [$documents];
         }
 
-        $statement = $this->connection->prepare(
+        $statement = $this->getConnection()->prepare(
             \sprintf(
                 'INSERT INTO "%1$s" (id, metadata, "%2$s")
                 VALUES (:id, :metadata, :vector)
@@ -140,7 +190,7 @@ final class Store implements ManagedStoreInterface, StoreInterface
         $placeholders = implode(',', array_fill(0, \count($ids), '?'));
         $sql = \sprintf('DELETE FROM "%s" WHERE id IN (%s)', $this->tableName, $placeholders);
 
-        $statement = $this->connection->prepare($sql);
+        $statement = $this->getConnection()->prepare($sql);
 
         foreach ($ids as $index => $id) {
             $statement->bindValue($index + 1, $id);
@@ -151,7 +201,7 @@ final class Store implements ManagedStoreInterface, StoreInterface
 
     public function clear(array $options = []): void
     {
-        $this->connection->exec(\sprintf('TRUNCATE TABLE "%s"', $this->tableName));
+        $this->getConnection()->exec(\sprintf('TRUNCATE TABLE "%s"', $this->tableName));
     }
 
     public function supports(string $queryClass): bool
@@ -164,7 +214,7 @@ final class Store implements ManagedStoreInterface, StoreInterface
     }
 
     /**
-     * @param array{limit?: positive-int, maxScore?: float} $options
+     * @param array{limit?: positive-int, maxScore?: float, where?: string, params?: array<string, mixed>} $options
      */
     public function query(QueryInterface $query, array $options = []): iterable
     {
@@ -217,7 +267,7 @@ final class Store implements ManagedStoreInterface, StoreInterface
             $options['limit'] ?? 5,
         );
 
-        $statement = $this->connection->prepare($sql);
+        $statement = $this->getConnection()->prepare($sql);
 
         foreach ($params as $key => $value) {
             $statement->bindValue(':'.$key, $value);
@@ -254,7 +304,7 @@ final class Store implements ManagedStoreInterface, StoreInterface
         }
 
         $tsqueryExpression = implode(' || ', $tsqueryParts); // OR operator in PostgreSQL
-        $tsvectorExpression = \sprintf("to_tsvector('%s', metadata->>'_text')", $this->lang);
+        $tsvectorExpression = $this->getTsvectorColumnReference();
 
         $sql = \sprintf(<<<SQL
             SELECT id, "%s" AS embedding, metadata,
@@ -273,7 +323,7 @@ final class Store implements ManagedStoreInterface, StoreInterface
             $options['limit'] ?? 5,
         );
 
-        $statement = $this->connection->prepare($sql);
+        $statement = $this->getConnection()->prepare($sql);
         foreach ($params as $paramName => $value) {
             $statement->bindValue(':'.$paramName, $value);
         }
@@ -291,7 +341,7 @@ final class Store implements ManagedStoreInterface, StoreInterface
     }
 
     /**
-     * @param array{limit?: positive-int, maxScore?: float} $options
+     * @param array{limit?: positive-int, maxScore?: float, where?: string, params?: array<string, mixed>} $options
      *
      * @return iterable<VectorDocumentInterface>
      */
@@ -313,12 +363,13 @@ final class Store implements ManagedStoreInterface, StoreInterface
         }
 
         $tsqueryExpression = '('.implode(' || ', $tsqueryParts).')'; // OR operator in PostgreSQL
-        $tsvectorExpression = \sprintf("to_tsvector('%s', metadata->>'_text')", $this->lang);
+        $tsvectorExpression = $this->getTsvectorColumnReference();
 
-        $where = \sprintf('WHERE %s @@ %s', $tsvectorExpression, $tsqueryExpression);
+        // Documents sharing no keyword still rank by their vector distance, unless the query is keywords only
+        $whereClauses = 0.0 === $query->getSemanticRatio() ? [\sprintf('%s @@ %s', $tsvectorExpression, $tsqueryExpression)] : [];
 
         if (isset($options['maxScore'])) {
-            $where .= \sprintf(' AND ((:semantic_ratio * (1 - ("%s" %s :embedding))) + (:keyword_ratio * ts_rank(%s, %s))) >= :maxScore',
+            $whereClauses[] = \sprintf('((:semantic_ratio * (1 - ("%s" %s :embedding))) + (:keyword_ratio * ts_rank(%s, %s))) >= :maxScore',
                 $this->vectorFieldName,
                 $this->metric->getComparisonSign(),
                 $tsvectorExpression,
@@ -326,6 +377,16 @@ final class Store implements ManagedStoreInterface, StoreInterface
             );
             $params['maxScore'] = $options['maxScore'];
         }
+
+        if (isset($options['where'])) {
+            $whereClauses[] = '('.$options['where'].')';
+        }
+
+        if (isset($options['params'])) {
+            $params = array_merge($params, $options['params']);
+        }
+
+        $where = [] !== $whereClauses ? 'WHERE '.implode(' AND ', $whereClauses) : '';
 
         $sql = \sprintf(<<<SQL
             SELECT id, "%s" AS embedding, metadata,
@@ -346,7 +407,7 @@ final class Store implements ManagedStoreInterface, StoreInterface
             $options['limit'] ?? 5,
         );
 
-        $statement = $this->connection->prepare($sql);
+        $statement = $this->getConnection()->prepare($sql);
 
         foreach ($params as $key => $value) {
             $statement->bindValue(':'.$key, $value);
@@ -378,6 +439,28 @@ final class Store implements ManagedStoreInterface, StoreInterface
         });
     }
 
+    private function getTsvectorGenerationExpression(): string
+    {
+        return \sprintf("to_tsvector('%s', COALESCE(metadata->>'_text', ''))", $this->lang);
+    }
+
+    private function getTsvectorColumnReference(): string
+    {
+        return \sprintf('"%s"', self::SEARCH_TSV_COLUMN);
+    }
+
+    private function getTextGinIndexName(): string
+    {
+        $plainName = $this->tableName.self::TEXT_GIN_INDEX_SUFFIX;
+        if (\strlen($plainName) <= self::IDENTIFIER_BYTE_LIMIT) {
+            return $plainName;
+        }
+
+        $hashBudget = self::IDENTIFIER_BYTE_LIMIT - \strlen(self::TEXT_GIN_INDEX_SUFFIX);
+
+        return substr(hash('sha256', $this->tableName), 0, $hashBudget).self::TEXT_GIN_INDEX_SUFFIX;
+    }
+
     private function toPgvector(VectorInterface $vector): string
     {
         return '['.implode(',', $vector->getData()).']';
@@ -389,5 +472,21 @@ final class Store implements ManagedStoreInterface, StoreInterface
     private function fromPgvector(string $vector): array
     {
         return json_decode($vector, true, 512, \JSON_THROW_ON_ERROR);
+    }
+
+    private function getConnection(): \PDO
+    {
+        if (null === $this->connection) {
+            $this->connection = new \PDO(
+                $this->dsn,
+                $this->connectionOptions['db_username'] ?? null,
+                $this->connectionOptions['db_password'] ?? null,
+                $this->connectionOptions['db_connection_options'] ?? [],
+            );
+            // the queries rely on PDO throwing on errors
+            $this->connection->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        }
+
+        return $this->connection;
     }
 }

@@ -26,6 +26,16 @@ model name to the :class:`Symfony\\AI\\Agent\\Agent` class::
 
     $agent = new Agent($platform, $model);
 
+Instead of a model name, you can pass a :class:`Symfony\\AI\\Platform\\Model` instance. The platform then skips
+its model catalog and uses the capabilities and options of that instance::
+
+    use Symfony\AI\Platform\Bridge\OpenAi\Gpt;
+    use Symfony\AI\Platform\Capability;
+
+    $model = new Gpt('gpt-4o-mini', [Capability::INPUT_MESSAGES, Capability::OUTPUT_TEXT]);
+
+    $agent = new Agent($platform, $model);
+
 You can then run the agent with a :class:`Symfony\\AI\\Platform\\Message\\MessageBag` instance as input and an optional
 array of options::
 
@@ -269,15 +279,25 @@ the stream without producing a final result::
     $execution = $agent->call('Tell me a story.', ['stream' => true]);
 
     pcntl_async_signals(true);
-    pcntl_signal(\SIGINT, static fn () => $execution->cancel());
+    pcntl_signal(\SIGINT, static fn () => $execution->cancel('Interrupted by the user'));
 
     foreach ($execution->asTextStream() as $delta) {
         echo $delta->getText();
     }
 
 Cancellation is idempotent, propagates to the agents a ``MultiAgent`` or ``SpeechAgent`` delegates to, and makes
-``getResult()`` throw a :class:`Symfony\\AI\\Agent\\Exception\\RuntimeException` instead of returning a partial
-answer. See the
+``getResult()`` throw a :class:`Symfony\\AI\\Agent\\Exception\\CancellationException` instead of returning a
+partial answer. The optional reason given to ``cancel()`` is available on that exception::
+
+    try {
+        $execution->getResult();
+    } catch (CancellationException $exception) {
+        if ($exception->hasReason()) {
+            $logger->info('Agent canceled: '.$exception->getReason());
+        }
+    }
+
+See the
 `execution-cancellation.php <https://github.com/symfony/ai/blob/main/examples/agent/execution-cancellation.php>`_
 example.
 
@@ -420,6 +440,25 @@ You can configure the method to be called by the LLM with the :class:`Symfony\\A
             // ...
         }
 
+        public function forecast(float $latitude, float $longitude): array
+        {
+            // ...
+        }
+    }
+
+You can also put the attribute on the public methods directly, then the ``method`` argument is not needed::
+
+    use Symfony\AI\Agent\Toolbox\Attribute\AsTool;
+
+    final readonly class OpenMeteo
+    {
+        #[AsTool('weather_current', 'get current weather for a location')]
+        public function current(float $latitude, float $longitude): array
+        {
+            // ...
+        }
+
+        #[AsTool('weather_forecast', 'get weather forecast for a location')]
         public function forecast(float $latitude, float $longitude): array
         {
             // ...
@@ -1040,7 +1079,7 @@ argument of the :class:`Symfony\\AI\\Agent\\Agent`::
 
     $agent = new Agent($platform, $model, toolbox: $toolbox, toolExecutor: $toolExecutor);
 
-Two executors are provided out of the box:
+Three executors are available:
 
 :class:`Symfony\\AI\\Agent\\Toolbox\\SequentialToolExecutor`
     Executes tool calls one after another in a simple loop. This is the default.
@@ -1052,6 +1091,35 @@ Two executors are provided out of the box:
     instead of one after another. Results are returned in the same order as the tool calls,
     regardless of the order in which the fibers terminate. This is cooperative multitasking, not
     OS-level parallelism: a tool that never suspends still runs to completion in one go.
+
+:class:`Symfony\\AI\\Agent\\Toolbox\\AmpToolExecutor`
+    Executes tool calls concurrently using Amp tasks. Amp and its Revolt event loop own scheduling
+    and resume tools only when their awaited operations are ready. Progress updates and results
+    retain the input tool-call order, even when calls complete in a different order.
+
+The Amp executor requires the optional ``amphp/amp`` package:
+
+.. code-block:: terminal
+
+    $ composer require amphp/amp:^3
+
+Select it explicitly instead of the fiber executor::
+
+    use Symfony\AI\Agent\Toolbox\AmpToolExecutor;
+
+    $toolExecutor = new AmpToolExecutor($toolbox);
+    $agent = new Agent($platform, $model, toolbox: $toolbox, toolExecutor: $toolExecutor);
+
+Tools used with this executor must yield through Amp-compatible operations, such as
+``Amp\delay()`` or ``Amp\Future::await()``, or an HTTP client integrated with Amp. The executor
+also works inside an existing Amp task; do not start or stop a separate event loop around it.
+Bare ``Fiber::suspend()`` calls, including those made by ``SuspendableTrait``, belong to the
+round-robin fiber executor and are not interchangeable with Amp-managed waits. Synchronous
+HTTP requests, PDO queries, file operations and CPU-bound work still block the whole process;
+wrapping them in an Amp task does not make them non-blocking. If a toolbox call throws, the
+executor waits for all already-started tool calls to settle before propagating the first
+observed exception to the caller. Additional sibling exceptions are not propagated. Sibling
+calls are not cancelled.
 
 You can implement your own executor by implementing
 :class:`Symfony\\AI\\Agent\\Toolbox\\ToolExecutorInterface`::
@@ -1211,6 +1279,15 @@ They are provided while instantiating the agent instance::
     // Initialize Platform, LLM and processors
 
     $agent = new Agent($platform, $model, $inputProcessors, $outputProcessors);
+
+.. note::
+
+    Processors run once per ``call()``: input processors before the first model request, output processors on
+    the final result. When the agent calls tools, the assistant messages and tool results of each round are sent
+    to the model without passing through the input processors. For a change that must apply to every model request,
+    for example redacting personal data, listen to the platform's
+    :class:`Symfony\\AI\\Platform\\Event\\InvocationEvent` and
+    :class:`Symfony\\AI\\Platform\\Event\\ResultConvertedEvent` instead.
 
 InputProcessor
 ~~~~~~~~~~~~~~

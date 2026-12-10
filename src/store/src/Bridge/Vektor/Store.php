@@ -127,7 +127,7 @@ final class Store implements ManagedStoreInterface, StoreInterface
         $this->configure();
         $searcher = new Searcher();
 
-        $results = $searcher->search($query->getVector()->getData(), $options['k'] ?? 10, true, true);
+        $results = $searcher->search($query->getVector()->getData(), $options['limit'] ?? 10, true, true);
 
         foreach ($results as $result) {
             yield $this->convertToVectorDocument($result);
@@ -149,9 +149,7 @@ final class Store implements ManagedStoreInterface, StoreInterface
     }
 
     /**
-     * Vektor reads its data directory and dimensions from static configuration. Setting them before
-     * every operation keeps the store working in processes that never called setup(), such as a web
-     * request, and next to another store.
+     * Vektor's configuration is shared by every store in the process.
      */
     private function configure(): void
     {

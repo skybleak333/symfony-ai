@@ -100,7 +100,7 @@ final class StoreTest extends TestCase
         $this->assertSame([0.7, -0.3, 0.0], $result[4]->getVector()->getData());
     }
 
-    public function testStoreCanSearchUsingCosineDistanceWithMaxItems()
+    public function testStoreCanSearchUsingCosineDistanceWithLimit()
     {
         $store = new Store();
         $store->add([
@@ -110,7 +110,7 @@ final class StoreTest extends TestCase
         ]);
 
         $this->assertCount(1, iterator_to_array($store->query(new VectorQuery(new Vector([0.0, 0.1, 0.6])), [
-            'maxItems' => 1,
+            'limit' => 1,
         ])));
     }
 
@@ -188,7 +188,7 @@ final class StoreTest extends TestCase
         $this->assertSame('products', $result[1]->getMetadata()['category']);
     }
 
-    public function testStoreCanSearchWithFilterAndMaxItems()
+    public function testStoreCanSearchWithFilterAndLimit()
     {
         $store = new Store();
         $store->add([
@@ -200,7 +200,7 @@ final class StoreTest extends TestCase
 
         $result = iterator_to_array($store->query(new VectorQuery(new Vector([0.0, 0.1, 0.6])), [
             'filter' => static fn (VectorDocumentInterface $doc) => 'products' === $doc->getMetadata()['category'],
-            'maxItems' => 2,
+            'limit' => 2,
         ]));
 
         $this->assertCount(2, $result);
@@ -398,7 +398,7 @@ final class StoreTest extends TestCase
         $this->assertStringContainsString('quick brown', $result[0]->getMetadata()->getText());
     }
 
-    public function testStoreCanSearchUsingTextQueryWithMaxItems()
+    public function testStoreCanSearchUsingTextQueryWithLimit()
     {
         $store = new Store();
         $store->add([
@@ -407,7 +407,7 @@ final class StoreTest extends TestCase
             new VectorDocument(Uuid::v4(), new Vector([0.3, 0.7, 0.1]), new Metadata(['_text' => 'Yet another test entry'])),
         ]);
 
-        $result = iterator_to_array($store->query(new TextQuery('test'), ['maxItems' => 2]));
+        $result = iterator_to_array($store->query(new TextQuery('test'), ['limit' => 2]));
 
         $this->assertCount(2, $result);
     }
@@ -453,6 +453,93 @@ final class StoreTest extends TestCase
         // Low semantic ratio (favor text matching)
         $resultLowSemantic = iterator_to_array($store->query(new HybridQuery($queryVector, 'exact text match', 0.1)));
         $this->assertNotEmpty($resultLowSemantic);
+    }
+
+    public function testHybridQueryCombinesVectorDistanceAndTextMatch()
+    {
+        $store = new Store();
+        $store->add([
+            new VectorDocument('same', new Vector([1.0, 0.0]), new Metadata(['_text' => 'cafe'])),
+            new VectorDocument('orthogonal', new Vector([0.0, 1.0]), new Metadata(['_text' => 'dentist'])),
+        ]);
+
+        $result = iterator_to_array($store->query(new HybridQuery(new Vector([1.0, 0.0]), 'dentist', 0.1)), false);
+
+        $this->assertSame('orthogonal', $result[0]->getId());
+        $this->assertEqualsWithDelta(0.1, $result[0]->getScore(), 0.0001);
+        $this->assertSame('same', $result[1]->getId());
+        $this->assertEqualsWithDelta(0.9, $result[1]->getScore(), 0.0001);
+    }
+
+    public function testHybridQueryWithLimit()
+    {
+        $store = new Store();
+        $store->add([
+            new VectorDocument('same', new Vector([1.0, 0.0]), new Metadata(['_text' => 'cafe'])),
+            new VectorDocument('orthogonal', new Vector([0.0, 1.0]), new Metadata(['_text' => 'dentist'])),
+        ]);
+
+        $result = iterator_to_array($store->query(new HybridQuery(new Vector([1.0, 0.0]), 'dentist', 0.1), ['limit' => 1]), false);
+
+        $this->assertCount(1, $result);
+        $this->assertSame('orthogonal', $result[0]->getId());
+    }
+
+    public function testHybridQueryWithFilter()
+    {
+        $store = new Store();
+        $store->add([
+            new VectorDocument('same', new Vector([1.0, 0.0]), new Metadata(['_text' => 'cafe', 'category' => 'food'])),
+            new VectorDocument('orthogonal', new Vector([0.0, 1.0]), new Metadata(['_text' => 'dentist', 'category' => 'health'])),
+        ]);
+
+        $result = iterator_to_array($store->query(new HybridQuery(new Vector([1.0, 0.0]), 'dentist', 0.1), [
+            'filter' => static fn (VectorDocumentInterface $doc) => 'food' === $doc->getMetadata()['category'],
+        ]), false);
+
+        $this->assertCount(1, $result);
+        $this->assertSame('same', $result[0]->getId());
+    }
+
+    public function testHybridQueryKeepsVectorRankingWhenDistancesAreClose()
+    {
+        $store = new Store();
+        $store->add([
+            new VectorDocument('near', new Vector([1.0, 0.0]), new Metadata(['_text' => 'cafe'])),
+            new VectorDocument('far', new Vector([1.0, 0.9]), new Metadata(['_text' => 'dentist'])),
+            new VectorDocument('farther', new Vector([1.0, 1.0]), new Metadata(['_text' => 'cafe'])),
+        ]);
+
+        $result = iterator_to_array($store->query(new HybridQuery(new Vector([1.0, 0.0]), 'dentist', 0.9)), false);
+
+        $this->assertSame(['near', 'far', 'farther'], array_map(static fn (VectorDocumentInterface $doc) => $doc->getId(), $result));
+    }
+
+    public function testHybridQueryDoesNotLetOneKeywordHitOutweighACloserVector()
+    {
+        $store = new Store();
+        $store->add([
+            new VectorDocument('near', new Vector([1.0, 0.1]), new Metadata(['_text' => 'cafe'])),
+            new VectorDocument('far', new Vector([1.0, 0.3]), new Metadata(['_text' => 'dentist'])),
+        ]);
+
+        $result = iterator_to_array($store->query(new HybridQuery(new Vector([1.0, 0.0]), 'dentist', 0.75)), false);
+
+        $this->assertSame(['near', 'far'], array_map(static fn (VectorDocumentInterface $doc) => $doc->getId(), $result));
+    }
+
+    public function testHybridQueryWithoutSemanticRatioOnlyReturnsTextMatches()
+    {
+        $store = new Store();
+        $store->add([
+            new VectorDocument('same', new Vector([1.0, 0.0]), new Metadata(['_text' => 'cafe'])),
+            new VectorDocument('orthogonal', new Vector([0.0, 1.0]), new Metadata(['_text' => 'dentist'])),
+        ]);
+
+        $result = iterator_to_array($store->query(new HybridQuery(new Vector([1.0, 0.0]), 'dentist', 0.0)), false);
+
+        $this->assertCount(1, $result);
+        $this->assertSame('orthogonal', $result[0]->getId());
     }
 
     public function testHybridQueryThrowsExceptionForInvalidSemanticRatio()

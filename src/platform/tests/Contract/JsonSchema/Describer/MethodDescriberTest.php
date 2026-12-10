@@ -17,6 +17,7 @@ use Symfony\AI\Platform\Contract\JsonSchema\Describer\MethodDescriber;
 use Symfony\AI\Platform\Contract\JsonSchema\Factory;
 use Symfony\AI\Platform\Contract\JsonSchema\Subject\ObjectSubject;
 use Symfony\AI\Platform\Contract\JsonSchema\Subject\PropertySubject;
+use Symfony\AI\Platform\Tests\Fixtures\StructuredOutput\ParamDescriptionFixture;
 use Symfony\AI\Platform\Tests\Fixtures\StructuredOutput\User;
 use Symfony\AI\Platform\Tests\Fixtures\StructuredOutput\UserWithConstructor;
 
@@ -52,6 +53,60 @@ final class MethodDescriberTest extends TestCase
             [
                 'type' => 'string',
                 'description' => 'The name of the user in lowercase',
+            ],
+        ];
+
+        yield 'parameter with a generic type' => [
+            new PropertySubject('tags', new \ReflectionParameter([ParamDescriptionFixture::class, '__invoke'], 'tags')),
+            ['type' => 'array'],
+            [
+                'type' => 'array',
+                'description' => 'A list of tags',
+            ],
+        ];
+
+        yield 'parameter with a type containing a space' => [
+            new PropertySubject('labels', new \ReflectionParameter([ParamDescriptionFixture::class, '__invoke'], 'labels')),
+            ['type' => 'array'],
+            [
+                'type' => 'array',
+                'description' => 'Map of field name to label',
+            ],
+        ];
+
+        yield 'parameter with an array shape type' => [
+            new PropertySubject('person', new \ReflectionParameter([ParamDescriptionFixture::class, '__invoke'], 'person')),
+            ['type' => 'array'],
+            [
+                'type' => 'array',
+                'description' => 'The person to greet',
+            ],
+        ];
+
+        yield 'parameter named in the description of a previous parameter' => [
+            new PropertySubject('count', new \ReflectionParameter([ParamDescriptionFixture::class, '__invoke'], 'count')),
+            ['type' => 'integer'],
+            [
+                'type' => 'integer',
+                'description' => 'How often to repeat',
+            ],
+        ];
+
+        yield 'parameter with a multi-line array shape type' => [
+            new PropertySubject('address', new \ReflectionParameter([ParamDescriptionFixture::class, '__invoke'], 'address')),
+            ['type' => 'array'],
+            [
+                'type' => 'array',
+                'description' => 'The address to ship to',
+            ],
+        ];
+
+        yield 'parameter with a description wrapped onto a second line' => [
+            new PropertySubject('note', new \ReflectionParameter([ParamDescriptionFixture::class, '__invoke'], 'note')),
+            ['type' => 'string'],
+            [
+                'type' => 'string',
+                'description' => 'A note that is long enough to wrap onto a second line',
             ],
         ];
     }

@@ -58,10 +58,15 @@ By default, the values of these fields are joined, one per line. A field holding
 a JSON field, adds one line per item. Values that have no text, like a ``DateTimeImmutable``, throw
 an exception.
 
+``from`` can also name an association, like the ``tags`` of an article. Each related entity adds a
+line, so the related class needs a ``__toString()`` method. To embed the entity, Doctrine loads the
+whole collection. For a large collection, like all products of a category, implement
+``IndexableEntityInterface`` and pick the entities to embed instead.
+
 To build the text in PHP, implement
 :class:`Symfony\\AI\\Store\\Bridge\\Doctrine\\IndexableEntityInterface`. Its
 ``getIndexableContent()`` method then returns the text to embed. Keep ``from`` in sync with the
-fields this method reads, because only changes of these fields embed the entity again.
+fields and associations this method reads, because only their changes embed the entity again.
 
 The field has no size. PostgreSQL doesn't report the size of a vector column, so a size in the
 mapping would make Doctrine change the column on every schema update. Give the column its size and
@@ -184,9 +189,21 @@ To embed a table that already has rows, use
         'batch_size' => 100,
     ]);
 
-The indexer embeds each batch with one call to the model and flushes it. Then it clears the entity
-manager, so all entities managed by it are detached. You can also pass entities to ``index()``,
-if the entity manager manages them.
+The indexer embeds each batch with one call to the model. It writes the vectors with one ``UPDATE``
+query per entity, so Doctrine runs no lifecycle callbacks and no flush listeners for them. Then it
+clears the entity manager, so all entities managed by it are detached.
+
+Flush your own changes before you index a table. The indexer doesn't save them, so they are lost
+when it clears the entity manager.
+
+.. warning::
+
+    If your application changes a row while the indexer embeds its batch, the indexer can store a
+    vector of the old content. With a version field (``#[ORM\Version]``) on the entity, the indexer
+    skips that row. Without one, run the indexer when your application doesn't write to the table.
+
+You can also pass entities to ``index()``, if the entity manager manages them. The indexer flushes
+the entity manager for them, so it also saves new entities.
 
 To embed entities when they are created or changed, register
 :class:`Symfony\\AI\\Store\\Bridge\\Doctrine\\EmbeddingListener` as a Doctrine listener of the
@@ -207,6 +224,17 @@ The listener embeds new entities. It embeds an existing entity again when one of
 fields changes. If the vector is already set in the same flush, for example by the indexer, the
 listener keeps it. The listener calls the model during the flush, so a slow model call also slows
 down the flush.
+
+An association in ``from`` changes when an entity joins or leaves it, on both sides of a
+bidirectional association. For example, when a book with ``#[Embedding(from: ['title', 'shelf'])]``
+moves to another shelf, the listener embeds the book, and also the old and the new shelf if their
+``from`` names ``books``. Renaming the shelf doesn't change the association, so its books are not
+embedded again and their vectors still hold the old name.
+
+.. note::
+
+    Doctrine doesn't update the loaded collection of the other side of an association. Update both
+    sides in your entities, otherwise the listener embeds the content without the change.
 
 An entity that another ``onFlush`` listener persists is only embedded if that listener runs
 before the embedding listener. Give the embedding listener a lower ``priority``, or run the indexer
@@ -246,18 +274,35 @@ Each result is an :class:`Symfony\\AI\\Store\\Bridge\\Doctrine\\EntityVectorDocu
 entity and its distance to the query. On PostgreSQL, the inner product distance is the negative
 inner product, so ``maxScore`` needs a negative value with it.
 
-To filter or join, use ``VECTOR_DISTANCE`` in your own DQL. This query finds the articles that
-are most similar to ``$article``, without the article itself. On SQLite, sqlite-vec fails on a
-``NULL`` vector, so the query skips articles without embedding::
+To filter the entities, pass a DQL condition with the ``where`` option. The condition refers to the
+entity as ``e``. This query finds the published articles that are most similar to ``$article``,
+without the article itself::
+
+    use Symfony\AI\Store\Query\VectorQuery;
+
+    $documents = $store->query(new VectorQuery($article->getEmbedding()), [
+        'where' => 'e.id != :id AND e.published = true',
+        'params' => ['id' => $article->getId()],
+        // needed for values Doctrine can't guess the type of, e.g. a Uuid
+        'paramTypes' => ['id' => 'uuid'],
+    ]);
+
+The query uses the ``vector`` parameter itself, so give your parameters other names. The
+``where`` option is added to the DQL as it is: pass user input with ``params``, never put it in
+the condition.
+
+To join other entities, use ``VECTOR_DISTANCE`` in your own DQL. This query finds the articles
+of active authors that are most similar to ``$article``. On SQLite, sqlite-vec fails on a ``NULL``
+vector, so the query skips articles without embedding::
 
     use Symfony\AI\Store\Bridge\Doctrine\Dbal\Types\VectorType;
 
     $similarArticles = $entityManager->createQuery(
         'SELECT a FROM App\Entity\Article a
-            WHERE a.id != :id AND a.embedding IS NOT NULL
+            JOIN a.author au
+            WHERE au.active = true AND a.embedding IS NOT NULL
             ORDER BY VECTOR_DISTANCE(a.embedding, :vector) ASC'
     )
-        ->setParameter('id', $article->getId())
         ->setParameter('vector', $article->getEmbedding(), VectorType::NAME)
         ->setMaxResults(5)
         ->getResult();
@@ -393,6 +438,22 @@ Bundle Configuration
                     entity_manager: 'doctrine.orm.entity_manager'
                     # embeds the entities on flush and through "ai:store:index articles", null by default
                     vectorizer: 'ai.vectorizer.openai_embeddings'
+
+To save the entities without embedding them, for example in your tests, set the ``vectorizer``
+back to ``null``:
+
+.. code-block:: yaml
+
+    # config/packages/ai.yaml
+    when@test:
+        ai:
+            store:
+                doctrine:
+                    articles:
+                        entity: 'App\Entity\Article'
+                        vectorizer: ~
+
+A mirrored store needs a ``vectorizer``, so turn the mirror off as well with ``mirror_to: ~``.
 
 To mirror the entity into another store, set ``mirror_to`` to that store. It needs a
 ``vectorizer`` and ``#[Embedding]`` on the entity class. The bundle then registers no ``OrmStore``.

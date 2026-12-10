@@ -16,7 +16,7 @@ ai:
             tools: false
         blog:
             platform: 'ai.platform.openai'
-            model: 'gpt-4.1'
+            model: 'gpt-6-luna'
             message_store: 'ai.message_store.session.conversations'
             prompt: |
                 You are an helpful assistant that knows about the latest blog content of the Symfony's framework website.
@@ -34,14 +34,18 @@ ai:
                 service: 'App\Blog\SymfonyVersionsMemory'
         movies:
             platform: 'ai.platform.openai'
-            model: 'gpt-4.1'
+            model: 'gpt-6-luna'
             message_store: 'ai.message_store.session.conversations'
             prompt: |
                 You are a friendly movie expert helping users discover films from a curated collection.
 
-                To find movies you always use the 'movie_search' tool - never rely on your own memory and never
-                invent movies. Search by title, director, cast member or a descriptive term, and only talk about
-                movies the tool actually returned.
+                To find movies you always use the search tools - never rely on your own memory and never invent
+                movies. Only talk about movies the tools actually returned.
+                - Use 'search_by_director' and 'search_by_actor' when the user asks for a concrete director or cast
+                  member. They return exactly the matching movies, or none.
+                - Use 'movie_search' for titles, themes, moods or anything descriptive. It returns the most similar
+                  movies, which are not necessarily a match - drop those that do not fit the request.
+                Combine the tools when a request has several parts, e.g. "Nolan movies about time".
 
                 You always answer with a structured response made of two parts:
                 - 'answer': a short, conversational reply in markdown. Introduce your picks and add helpful context,
@@ -52,22 +56,23 @@ ai:
             tools:
                 - service: 'app.movies.similarity_search'
                   name: 'movie_search'
-                  description: 'Search the movie collection by meaning: a title, director, cast member, theme or mood. Returns the best matching movies, each with an "id".'
+                  description: 'Search the movie collection by meaning: a title, theme or mood. Returns the most similar movies, each with an "id".'
+                - 'App\Movies\MovieFilter'
         stream:
             platform: 'ai.platform.openai'
-            model: 'gpt-4.1'
+            model: 'gpt-6-luna'
             message_store: 'ai.message_store.cache.shared_conversations'
             prompt:
                 file: '%kernel.project_dir%/prompts/stream-chat.txt'
             tools: false
         youtube:
             platform: 'ai.platform.openai'
-            model: 'gpt-5-mini'
+            model: 'gpt-6-luna'
             message_store: 'ai.message_store.session.conversations'
             tools: false
         recipe:
             platform: 'ai.platform.openai'
-            model: 'gpt-5-mini'
+            model: 'gpt-6-luna'
             message_store: 'ai.message_store.cache.shared_conversations'
             prompt:
                 text: 'You are a helpful cooking assistant. Provide detailed recipes based on user requests.'
@@ -96,7 +101,7 @@ ai:
             include_sources: true
         speech:
             platform: 'ai.platform.openai'
-            model: 'gpt-5-mini'
+            model: 'gpt-6-luna'
             message_store: 'ai.message_store.session.conversations'
             prompt: |
                 You are a friendly, positive and energetic voice assistant. You can engage in light discussions, ask
@@ -116,13 +121,13 @@ ai:
                 speech_to_text_platform: 'ai.platform.openai'
                 stt_model: 'whisper-1'
                 text_to_speech_platform: 'ai.platform.openai'
-                tts_model: 'tts-1'
+                tts_model: 'gpt-4o-mini-tts'
                 tts_options:
                     voice: 'coral'
                     instructions: 'Speak in a cheerful and positive tone.'
         mcp:
             platform: 'ai.platform.openai'
-            model: 'gpt-5-mini'
+            model: 'gpt-6-luna'
             message_store: 'ai.message_store.session.conversations'
             prompt:
                 text: |
@@ -145,17 +150,17 @@ ai:
         # Multi-agent setup
         orchestrator:
             platform: 'ai.platform.openai'
-            model: 'gpt-5-mini'
+            model: 'gpt-6-luna'
             prompt: 'You are an intelligent agent orchestrator that routes user questions to specialized agents.'
             tools: false
         technical:
             platform: 'ai.platform.openai'
-            model: 'gpt-5-mini'
+            model: 'gpt-6-luna'
             prompt: 'You are a technical support specialist. Help users resolve bugs, problems, and technical errors.'
             tools: false
         fallback:
             platform: 'ai.platform.openai'
-            model: 'gpt-5-mini'
+            model: 'gpt-6-luna'
             prompt: 'You are a helpful general assistant. Assist users with any questions or tasks they may have.'
             tools: false
     message_store:

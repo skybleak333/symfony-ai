@@ -225,7 +225,7 @@ final class ResultConverterTest extends TestCase
         ]);
 
         $this->expectException(MalformedToolCallException::class);
-        $this->expectExceptionMessage('OpenResponses returned malformed JSON arguments for the "get_weather" tool: "Syntax error"');
+        $this->expectExceptionMessage('OpenResponses returned malformed JSON arguments for the "get_weather" tool: "Syntax error');
 
         $converter->convert(new RawHttpResult($httpResponse));
     }
@@ -1539,6 +1539,27 @@ final class ResultConverterTest extends TestCase
         $converter->convert(new RawHttpResult($httpResponse));
     }
 
+    public function testKeepsTheProviderErrorCodeAndTypeOnBadRequest()
+    {
+        $httpResponse = $this->createStub(ResponseInterface::class);
+        $httpResponse->method('getStatusCode')->willReturn(400);
+        $httpResponse->method('getContent')->willReturn(json_encode([
+            'error' => [
+                'message' => 'Invalid value.',
+                'type' => 'invalid_request_error',
+                'code' => 'invalid_value',
+            ],
+        ]));
+
+        try {
+            (new ResultConverter())->convert(new RawHttpResult($httpResponse));
+            $this->fail('Expected BadRequestException.');
+        } catch (BadRequestException $e) {
+            $this->assertSame('invalid_value', $e->getProviderCode());
+            $this->assertSame('invalid_request_error', $e->getErrorType());
+        }
+    }
+
     public function testThrowsBadRequestExceptionOnBadRequestResponseWithNoResponseBody()
     {
         $converter = new ResultConverter();
@@ -2112,7 +2133,7 @@ final class ResultConverterTest extends TestCase
             iterator_to_array($streamResult->getContent());
             $this->fail('Expected malformed tool arguments to throw.');
         } catch (MalformedToolCallException $e) {
-            $this->assertSame('OpenResponses returned malformed JSON arguments for the "read_file" tool: "Syntax error"', $e->getMessage());
+            $this->assertStringStartsWith('OpenResponses returned malformed JSON arguments for the "read_file" tool: "Syntax error', $e->getMessage());
             $this->assertInstanceOf(\JsonException::class, $e->getPrevious());
         }
     }

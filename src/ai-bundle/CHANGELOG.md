@@ -4,8 +4,14 @@ CHANGELOG
 1.0
 ---
 
+ * Allow `prefix: ''` on an `mcp_server` tool to expose the remote tool names as the server advertises them
+ * Autoconfigure services with the `#[AsTool]` attribute on public methods
+ * Register `ModelOverrideInputProcessor` for every agent, so the `model` option of `AgentInterface::call()` selects the model of that call
+ * Add the `base_url` option to the `mistral` platform
  * Reuse parameter constraints from MCP SDK `#[Schema]` attributes for agent tools when the SDK is installed, with Symfony schema attributes taking precedence
+ * [BC BREAK] Rename the `top_k` option of the `pinecone` and `s3vectors` stores to `limit`
  * [BC BREAK] Replace the `client` option of the `pinecone` store by the required `api_key` and the `http_client` options
+ * [BC BREAK] Add support for multiple named instances of every platform, registered as `ai.platform.<type>.<name>`; a configuration without instance name is the `default` instance, `ai.platform.<type>` becomes an alias of it and the service carries the `ai.platform` tags `<type>.default` and `<type>`
  * Add the `model_catalog` platform option with `service`, `models`, `api` and `cache` options to use a custom catalog, add models, fetch the models from the provider API and cache the model lookups; a string is short for `service`
  * [BC BREAK] Replace the `setup_options` of the `mariadb`, `mongodb`, `pinecone`, `postgres`, `redis` and `s3vectors` stores by store keys: `dimensions`, `metric`, `cloud`, `region`, `vector_type`, `index_method`, `index_opclass` and `index_fields`
  * [BC BREAK] Remove the `setup_options.force_database_creation` option of the `surrealdb` store, use `ai:store:setup --option forceDatabaseCreation=true` instead
@@ -24,6 +30,7 @@ CHANGELOG
  * [BC BREAK] Remove the `identifier` option of the `memory` message store
  * [BC BREAK] Remove the `exclude_tool_messages` agent option, tool messages never reach the caller's `MessageBag`
  * Add the `mirror_to` option to the `doctrine` store, mirroring the entity into another store and registering an entity retriever
+ * Show the configured platforms, toolboxes, agents, message stores and stores, their service ids and collected calls in the profiler panel
 
 0.15
 ----
