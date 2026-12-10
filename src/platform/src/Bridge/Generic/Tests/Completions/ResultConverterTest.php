@@ -629,23 +629,40 @@ class ResultConverterTest extends TestCase
         yield 'server error' => [503, '{"error":{"message":{"detail":[{"msg":"x"}]}}}', ServerException::class, 'Server error (HTTP 503).'];
     }
 
-    public function testThrowsRateLimitExceededExceptionWithRetryAfterHeader()
+    /**
+     * @param array<string, string> $headers
+     */
+    #[DataProvider('provideRetryAfterHeaders')]
+    public function testThrowsRateLimitExceededExceptionWithRetryAfterHeader(array $headers, ?int $retryAfter)
     {
-        $converter = new ResultConverter();
-        $httpResponse = (new MockHttpClient(new MockResponse('{"error":{"message":"Rate limit reached for model `llama-3.3-70b-versatile`","type":"tokens"}}', [
+        $httpResponse = (new MockHttpClient(new MockResponse('{"error":{"message":"Rate limit reached"}}', [
             'http_code' => 429,
-            'response_headers' => ['retry-after' => '7'],
+            'response_headers' => $headers,
         ])))->request('POST', 'https://api.example.com/v1/chat/completions');
 
         $exception = null;
         try {
-            $converter->convert(new RawHttpResult($httpResponse));
+            (new ResultConverter())->convert(new RawHttpResult($httpResponse));
         } catch (RateLimitExceededException $e) {
             $exception = $e;
         }
 
         $this->assertNotNull($exception);
-        $this->assertSame(7, $exception->getRetryAfter());
+        $this->assertSame($retryAfter, $exception->getRetryAfter());
+        $this->assertSame('Rate limit exceeded. Rate limit reached', $exception->getMessage());
+    }
+
+    /**
+     * @return iterable<string, array{array<string, string>, int|null}>
+     */
+    public static function provideRetryAfterHeaders(): iterable
+    {
+        yield 'seconds' => [['retry-after' => '7'], 7];
+        yield 'zero seconds' => [['retry-after' => '0'], 0];
+        yield 'HTTP date' => [['retry-after' => 'Wed, 21 Oct 2015 07:28:00 GMT'], null];
+        yield 'negative seconds' => [['retry-after' => '-1'], null];
+        yield 'fractional seconds' => [['retry-after' => '1.5'], null];
+        yield 'non-numeric' => [['retry-after' => 'later'], null];
     }
 
     public function testThrowsRateLimitExceededExceptionWithoutRetryAfterHeader()
